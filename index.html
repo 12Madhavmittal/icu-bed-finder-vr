@@ -1,0 +1,996 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ICU Bed Finder VR · Team Infinite Loop</title>
+  <meta name="description" content="Find a nearby hospital with a free ICU bed and alert it before you arrive. A 3D WebXR app for Meta Quest, desktop and mobile.">
+
+  <!-- Fonts: Noto Sans (English) + Noto Sans Devanagari (Hindi) -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans:wght@400;700&family=Noto+Sans+Devanagari:wght@400;700&display=swap">
+
+  <!-- A-Frame (WebXR framework) -->
+  <script src="https://cdn.jsdelivr.net/npm/aframe@1.7.1/dist/aframe-master.min.js"></script>
+
+  <style>
+    html, body { margin: 0; height: 100%; background: #0b1626; }
+  </style>
+</head>
+<body>
+<noscript>Please turn on JavaScript to use ICU Bed Finder VR.</noscript>
+
+<a-scene
+  renderer="colorManagement: true; antialias: true; foveationLevel: 0"
+  background="color: #0b1626"
+  loading-screen="dotsColor: #e63946; backgroundColor: #0b1626"
+  cursor="rayOrigin: mouse; fuse: false"
+  raycaster="objects: .clickable; far: 30"
+  webxr="optionalFeatures: local-floor, bounded-floor, hand-tracking"
+  xr-pointer>
+
+  <!-- Camera: drag to look around on desktop; your head moves it in VR -->
+  <a-entity id="camera" camera position="0 1.6 0"
+            look-controls="magicWindowTrackingEnabled: false"></a-entity>
+
+  <!-- Light for the 3D shapes -->
+  <a-entity light="type: ambient; color: #ffffff; intensity: 1.1"></a-entity>
+  <a-entity light="type: directional; color: #ffffff; intensity: 2.2" position="2 4 3"></a-entity>
+
+  <!-- Surroundings -->
+  <a-entity id="floor" rotation="-90 0 0"></a-entity>
+  <a-entity id="particles"></a-entity>
+
+  <!-- Everything you interact with lives inside #ui -->
+  <a-entity id="ui" position="0 1.6 -2.4">
+    <a-entity id="menu" position="-1.05 0 0"></a-entity>
+    <a-entity id="mapWrap" position="1.05 -0.32 0.1" rotation="30 -24 0" scale="0.64 0.64 0.64">
+      <a-entity id="mapBase"></a-entity>
+      <a-entity id="mapItems"></a-entity>
+    </a-entity>
+  </a-entity>
+</a-scene>
+
+<script>
+/* =========================================================
+   ICU Bed Finder VR — Team Infinite Loop
+   Flow: choose area -> choose hospital -> confirm -> hospital alerted
+   Works with: Quest controllers, Quest hand tracking (pinch),
+               head gaze (look for 2 s), mouse and touch.
+   ========================================================= */
+
+/* ---------- 1. Text in every language ---------- */
+const TEXT = {
+  en: {
+    title: 'ICU Bed Finder',
+    tagline: "We don't just tell you where the hospital is. We tell you where help is waiting.",
+    step1: 'Step 1 of 3 · Choose your area',
+    step2: area => `Step 2 of 3 · Hospitals near ${area}`,
+    step3: 'Step 3 of 3 · Confirm and alert the hospital',
+    step4: 'Alert sent',
+    hint1: { desktop: 'Click an area on the panel or on the 3D map',
+             point: 'Point with your hand or controller, then pinch or pull the trigger',
+             gaze: 'Look at a button for 2 seconds to select it' },
+    hint2: 'Updated just now · Green means an ICU bed is free',
+    hint3: 'The hospital will be told that a patient is on the way',
+    hint4: 'In a real emergency, always call 112 as well',
+    areaSummary: (k, n) => k === 0 ? 'No free ICU beds right now'
+                          : k === 1 ? `1 of ${n} hospitals has a free ICU bed`
+                          : `${k} of ${n} hospitals have free ICU beds`,
+    pinFree: (k, n) => `${k} of ${n} have free beds`,
+    free: n => n === 1 ? '1 ICU bed free' : `${n} ICU beds free`,
+    full: 'No ICU bed free',
+    dist: (km, min) => `${km} km · about ${min} min away`,
+    back: 'Back',
+    sendTo: 'Send an emergency alert to:',
+    confirm: 'Confirm & alert hospital',
+    done: 'Hospital notified!',
+    ready: h => `The ICU team at ${h} is getting ready for your arrival.`,
+    eta: m => `Estimated arrival: about ${m} min`,
+    again: 'Start over',
+    helpline: 'Emergency helpline: 112',
+    footer: 'Demo data for presentation · Team Infinite Loop',
+    mapTitle: 'Live ICU map · Delhi',
+    you: 'You',
+    delhi: 'Delhi'
+  },
+  hi: {
+    title: 'आईसीयू बेड खोजें',
+    tagline: 'हम सिर्फ़ अस्पताल का पता नहीं बताते, हम बताते हैं कि मदद कहाँ इंतज़ार कर रही है।',
+    step1: 'चरण 1/3 · अपना क्षेत्र चुनें',
+    step2: area => `चरण 2/3 · ${area} के पास के अस्पताल`,
+    step3: 'चरण 3/3 · पुष्टि करें और अस्पताल को सूचना भेजें',
+    step4: 'सूचना भेज दी गई',
+    hint1: { desktop: 'पैनल या 3D मैप पर किसी क्षेत्र पर क्लिक करें',
+             point: 'हाथ या कंट्रोलर से पॉइंट करें, फिर पिंच करें या ट्रिगर दबाएँ',
+             gaze: 'चुनने के लिए किसी बटन को 2 सेकंड तक देखें' },
+    hint2: 'अभी अपडेट हुआ · हरा मतलब आईसीयू बेड खाली है',
+    hint3: 'अस्पताल को बताया जाएगा कि मरीज़ रास्ते में है',
+    hint4: 'असली आपात स्थिति में 112 पर कॉल भी ज़रूर करें',
+    areaSummary: (k, n) => k === 0 ? 'अभी कोई आईसीयू बेड खाली नहीं'
+                          : k === 1 ? `${n} में से 1 अस्पताल में आईसीयू बेड खाली`
+                          : `${n} में से ${k} अस्पतालों में आईसीयू बेड खाली`,
+    pinFree: (k, n) => `${n} में से ${k} में बेड खाली`,
+    free: n => `${n} आईसीयू बेड खाली`,
+    full: 'कोई बेड खाली नहीं',
+    dist: (km, min) => `${km} किमी · लगभग ${min} मिनट दूर`,
+    back: 'वापस',
+    sendTo: 'इस अस्पताल को आपातकालीन सूचना भेजें:',
+    confirm: 'पुष्टि करें और सूचना भेजें',
+    done: 'अस्पताल को सूचना भेज दी गई!',
+    ready: h => `${h} की आईसीयू टीम आपके आने की तैयारी कर रही है।`,
+    eta: m => `अनुमानित पहुँचने का समय: लगभग ${m} मिनट`,
+    again: 'फिर से शुरू करें',
+    helpline: 'आपातकालीन हेल्पलाइन: 112',
+    footer: 'प्रस्तुति के लिए डेमो डेटा · टीम इनफ़िनिट लूप',
+    mapTitle: 'लाइव आईसीयू मैप · दिल्ली',
+    you: 'आप',
+    delhi: 'दिल्ली'
+  }
+};
+
+/* ---------- 2. Demo data (fictional hospitals, sample bed counts) ---------- */
+const AREAS = [
+  { en: 'Dwarka', hi: 'द्वारका', hospitals: [
+    { en: 'Sunrise Hospital',        hi: 'सनराइज़ हॉस्पिटल',        km: 1.8, beds: 4 },
+    { en: 'Green Cross Hospital',    hi: 'ग्रीन क्रॉस हॉस्पिटल',    km: 2.6, beds: 0 },
+    { en: 'Hope Medical Centre',     hi: 'होप मेडिकल सेंटर',        km: 4.1, beds: 2 } ] },
+  { en: 'Rohini', hi: 'रोहिणी', hospitals: [
+    { en: 'Shanti Care Hospital',    hi: 'शांति केयर हॉस्पिटल',     km: 1.2, beds: 0 },
+    { en: 'Arogya Hospital',         hi: 'आरोग्य हॉस्पिटल',          km: 2.9, beds: 3 },
+    { en: 'Jeevan Rekha Hospital',   hi: 'जीवन रेखा हॉस्पिटल',       km: 3.7, beds: 1 } ] },
+  { en: 'Saket', hi: 'साकेत', hospitals: [
+    { en: 'CarePlus Hospital',       hi: 'केयरप्लस हॉस्पिटल',        km: 0.9, beds: 2 },
+    { en: 'Navjeevan Hospital',      hi: 'नवजीवन हॉस्पिटल',          km: 2.2, beds: 5 },
+    { en: 'Lotus Medical Centre',    hi: 'लोटस मेडिकल सेंटर',        km: 3.5, beds: 0 } ] },
+  { en: 'Karol Bagh', hi: 'करोल बाग', hospitals: [
+    { en: 'Sanjeevani Hospital',     hi: 'संजीवनी हॉस्पिटल',          km: 1.5, beds: 0 },
+    { en: 'Silver Oak Hospital',     hi: 'सिल्वर ओक हॉस्पिटल',       km: 2.4, beds: 0 },
+    { en: 'Healing Hands Hospital',  hi: 'हीलिंग हैंड्स हॉस्पिटल',    km: 3.9, beds: 2 } ] },
+  { en: 'Laxmi Nagar', hi: 'लक्ष्मी नगर', hospitals: [
+    { en: 'Unity Hospital',          hi: 'यूनिटी हॉस्पिटल',           km: 1.1, beds: 1 },
+    { en: 'Ganga Care Hospital',     hi: 'गंगा केयर हॉस्पिटल',        km: 2.7, beds: 3 },
+    { en: 'Medilife Centre',         hi: 'मेडिलाइफ़ सेंटर',            km: 4.4, beds: 0 } ] },
+  { en: 'Janakpuri', hi: 'जनकपुरी', hospitals: [
+    { en: 'Prakash Hospital',        hi: 'प्रकाश हॉस्पिटल',           km: 1.6, beds: 2 },
+    { en: 'Seva Multispeciality',    hi: 'सेवा मल्टीस्पेशियलिटी',     km: 3.0, beds: 0 },
+    { en: 'Kalpana Hospital',        hi: 'कल्पना हॉस्पिटल',            km: 4.8, beds: 4 } ] }
+];
+
+/* ---------- 3. App state ---------- */
+const state = { lang: getSavedLang(), screen: 'home', area: null, hospital: null,
+                input: 'desktop', alertedAt: 0 };
+
+function getSavedLang() {
+  const fromUrl = new URLSearchParams(location.search).get('lang');
+  if (fromUrl === 'hi' || fromUrl === 'en') return fromUrl;
+  try { return localStorage.getItem('icu-lang') === 'hi' ? 'hi' : 'en'; } catch (e) { return 'en'; }
+}
+function setLang(lang) {
+  state.lang = lang;
+  document.documentElement.lang = lang;
+  try { localStorage.setItem('icu-lang', lang); } catch (e) {}
+  render();
+}
+function go(screen, changes = {}) { Object.assign(state, changes, { screen }); render(); }
+const t = () => TEXT[state.lang];
+const name = obj => obj[state.lang];
+const etaMinutes = km => Math.max(3, Math.round(km * 3.2));
+const sortedHospitals = area => [...area.hospitals].sort((a, b) => (b.beds > 0) - (a.beds > 0) || a.km - b.km);
+
+/* ---------- 4. Canvas drawing helpers (text is drawn on canvases so Hindi renders correctly) ---------- */
+const PX = 600;                       // canvas pixels per metre on the panel
+const FONT = '"Noto Sans", "Noto Sans Devanagari", "Nirmala UI", "Mangal", sans-serif';
+const C = {
+  panel: '#0f1f35', panelSide: '#1e3a5f', card: '#1a3354', cardHover: '#25497a', cardSide: '#2b4d78',
+  red: '#e63946', redHover: '#ff5866', redSide: '#a3222d', green: '#22c55e', white: '#ffffff',
+  muted: '#9fb3c8', blue: '#7fd1ff', line: 'rgba(159, 179, 200, 0.25)'
+};
+const m = v => v * PX;
+
+function wrapLines(ctx, str, maxW) {
+  const words = String(str).split(' ');
+  const lines = []; let line = '';
+  for (const w of words) {
+    const test = line ? line + ' ' + w : w;
+    if (line && ctx.measureText(test).width > maxW) { lines.push(line); line = w; }
+    else line = test;
+  }
+  if (line) lines.push(line);
+  return lines;
+}
+// Draw text; sizes are in metres. Returns the height used in pixels.
+function text(ctx, str, x, y, o = {}) {
+  const px = o.px || PX;
+  ctx.font = `${o.bold ? 700 : 400} ${Math.round((o.size || 0.05) * px)}px ${FONT}`;
+  ctx.fillStyle = o.color || C.white;
+  ctx.textAlign = o.align || 'left';
+  ctx.textBaseline = o.baseline || 'top';
+  const lines = o.maxW ? wrapLines(ctx, str, o.maxW * px) : [String(str)];
+  const lh = (o.size || 0.05) * px * (o.lh || 1.35);
+  const startY = o.baseline === 'middle' ? y - (lines.length - 1) * lh / 2 : y;
+  lines.forEach((l, i) => ctx.fillText(l, x, startY + i * lh));
+  return lines.length * lh;
+}
+function roundRect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  if (ctx.roundRect) { ctx.roundRect(x, y, w, h, r); return; }
+  ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+}
+function pill(ctx, str, rightX, cy, bg, fg) {
+  ctx.font = `700 ${Math.round(m(0.04))}px ${FONT}`;
+  const w = ctx.measureText(str).width + m(0.08), h = m(0.085);
+  roundRect(ctx, rightX - w, cy - h / 2, w, h, h / 2); ctx.fillStyle = bg; ctx.fill();
+  text(ctx, str, rightX - w / 2, cy, { size: 0.04, bold: true, color: fg, align: 'center', baseline: 'middle' });
+}
+function crossIcon(ctx, x, y, s) {
+  roundRect(ctx, x, y, s, s, s * 0.22); ctx.fillStyle = C.red; ctx.fill();
+  ctx.fillStyle = C.white; const a = s * 0.2, b = s * 0.62;
+  ctx.fillRect(x + (s - a) / 2, y + (s - b) / 2, a, b);
+  ctx.fillRect(x + (s - b) / 2, y + (s - a) / 2, b, a);
+}
+function checkIcon(ctx, cx, cy, r) {
+  ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fillStyle = C.green; ctx.fill();
+  ctx.beginPath(); ctx.moveTo(cx - r * 0.45, cy + r * 0.02); ctx.lineTo(cx - r * 0.1, cy + r * 0.36);
+  ctx.lineTo(cx + r * 0.5, cy - r * 0.32);
+  ctx.strokeStyle = C.white; ctx.lineWidth = r * 0.18; ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.stroke();
+}
+function chevron(ctx, cx, cy, s, dir, color) {
+  ctx.beginPath(); ctx.moveTo(cx - dir * s * 0.3, cy - s * 0.5); ctx.lineTo(cx + dir * s * 0.3, cy);
+  ctx.lineTo(cx - dir * s * 0.3, cy + s * 0.5);
+  ctx.strokeStyle = color; ctx.lineWidth = s * 0.22; ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.stroke();
+}
+function canvasTexture(canvas) {
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
+}
+
+/* ---------- 5. 3D shapes ---------- */
+// A rounded slab (like a thick card). Its front face is at z = 0 and shows a canvas.
+function roundedShape(w, h, r) {
+  const s = new THREE.Shape(), x = -w / 2, y = -h / 2;
+  s.moveTo(x + r, y); s.lineTo(x + w - r, y); s.quadraticCurveTo(x + w, y, x + w, y + r);
+  s.lineTo(x + w, y + h - r); s.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  s.lineTo(x + r, y + h); s.quadraticCurveTo(x, y + h, x, y + h - r);
+  s.lineTo(x, y + r); s.quadraticCurveTo(x, y, x + r, y);
+  return s;
+}
+function slabGeometry(w, h, d, r) {
+  const g = new THREE.ExtrudeGeometry(roundedShape(w, h, Math.min(r, w / 2, h / 2)),
+    { depth: d, bevelEnabled: false, curveSegments: 8 });
+  g.translate(0, 0, -d);
+  const pos = g.attributes.position, uv = g.attributes.uv, caps = g.groups[0];
+  for (let i = caps.start; i < caps.start + caps.count; i++) {
+    uv.setXY(i, (pos.getX(i) + w / 2) / w, (pos.getY(i) + h / 2) / h);
+  }
+  uv.needsUpdate = true;
+  return g;
+}
+function disposeTree(obj) {
+  obj.traverse(o => {
+    if (o.geometry) o.geometry.dispose();
+    const mats = Array.isArray(o.material) ? o.material : (o.material ? [o.material] : []);
+    mats.forEach(mt => { if (mt.map) mt.map.dispose(); mt.dispose(); });
+  });
+}
+
+let lastClick = 0;
+function guardedClick(fn) {           // one action per press, even if two inputs fire
+  const now = performance.now();
+  if (now - lastClick < 450) return;
+  lastClick = now;
+  fn();
+}
+
+/* ---------- 6. Component: 3D panel / card / button with a canvas face ---------- */
+AFRAME.registerComponent('ui-box', {
+  init() {
+    const o = this.o = this.el.uiOpts;
+    this.hover = 0; this.press = 0;
+    this.baseZ = o.z ?? 0.03;
+    this.canvas = document.createElement('canvas');
+    this.canvas.width = Math.round(m(o.w)); this.canvas.height = Math.round(m(o.h));
+    this.ctx = this.canvas.getContext('2d');
+    this.tex = canvasTexture(this.canvas);
+    const opacity = o.opacity ?? 1;
+    const front = new THREE.MeshBasicMaterial({ map: this.tex, transparent: true, opacity });
+    const side = new THREE.MeshLambertMaterial({ color: o.side || C.cardSide, transparent: opacity < 1, opacity });
+    this.mesh = new THREE.Mesh(slabGeometry(o.w, o.h, o.depth ?? 0.04, o.radius ?? 0.04), [front, side]);
+    this.el.setObject3D('mesh', this.mesh);
+    this.el.object3D.position.z = this.baseZ;
+    this.paint();
+
+    if (o.onClick) {
+      this.el.classList.add('clickable');
+      this.el.addEventListener('mouseenter', () => { this.hover++; this.paint(); });
+      this.el.addEventListener('mouseleave', () => { this.hover = Math.max(0, this.hover - 1); this.paint(); });
+      this.el.addEventListener('click', () => guardedClick(() => { this.press = 1; setTimeout(o.onClick, 120); }));
+    }
+  },
+  tick(time, dt) {
+    if (!this.o.onClick) return;
+    this.press = Math.max(0, this.press - dt / 150);
+    const target = this.baseZ + (this.hover ? 0.03 : 0) - this.press * 0.03;
+    const p = this.el.object3D.position;
+    p.z += (target - p.z) * Math.min(1, dt / 60);
+    const s = this.hover ? 1.03 : 1;
+    this.el.object3D.scale.setScalar(this.el.object3D.scale.x + (s - this.el.object3D.scale.x) * Math.min(1, dt / 60));
+  },
+  paint() {
+    const { ctx, o } = this, W = this.canvas.width, H = this.canvas.height;
+    ctx.clearRect(0, 0, W, H);
+    const r = m(o.radius ?? 0.04);
+    roundRect(ctx, 0, 0, W, H, r);
+    ctx.fillStyle = this.hover && o.hoverBg ? o.hoverBg : o.bg;
+    ctx.fill();
+    if (this.hover && o.onClick) {
+      roundRect(ctx, m(0.006), m(0.006), W - m(0.012), H - m(0.012), r);
+      ctx.lineWidth = m(0.01); ctx.strokeStyle = C.blue; ctx.stroke();
+    }
+    if (o.draw) { ctx.save(); o.draw(ctx, W, H); ctx.restore(); }
+    this.tex.needsUpdate = true;
+  },
+  remove() {
+    this.el.removeObject3D('mesh');
+    disposeTree(this.mesh);
+  }
+});
+
+/* ---------- 7. Component: a 3D object on the map (pin, hospital, ambulance...) ---------- */
+AFRAME.registerComponent('map-item', {
+  init() {
+    const o = this.o = this.el.itemOpts;
+    this.hover = 0;
+    this.root = o.build();
+    this.el.setObject3D('mesh', this.root);
+    if (o.onClick) {
+      this.el.classList.add('clickable');
+      this.el.addEventListener('mouseenter', () => { this.hover++; });
+      this.el.addEventListener('mouseleave', () => { this.hover = Math.max(0, this.hover - 1); });
+      this.el.addEventListener('click', () => guardedClick(o.onClick));
+    }
+  },
+  tick(time, dt) {
+    const target = this.hover ? 1.18 : 1;
+    const s = this.root.scale.x + (target - this.root.scale.x) * Math.min(1, dt / 80);
+    this.root.scale.setScalar(s);
+    if (this.o.tick) this.o.tick(this.root, time, dt);
+    faceCamera(this.root);
+  },
+  remove() { this.el.removeObject3D('mesh'); disposeTree(this.root); }
+});
+
+// Labels marked "billboard" always turn to face the viewer
+const _camPos = new THREE.Vector3();
+function faceCamera(root) {
+  const cam = document.querySelector('a-scene').camera;
+  if (!cam) return;
+  cam.getWorldPosition(_camPos);
+  root.traverse(o => { if (o.userData.billboard) o.lookAt(_camPos); });
+}
+
+/* ---------- 8. Map building blocks ---------- */
+const PXL = 1000;   // label canvas pixels per metre
+function makeLabel(lines, border) {
+  const c = document.createElement('canvas'), g = c.getContext('2d');
+  const pad = 0.022 * PXL;
+  let w = 0, h = pad * 2;
+  lines.forEach(l => {
+    g.font = `${l.bold ? 700 : 400} ${Math.round(l.size * PXL)}px ${FONT}`;
+    w = Math.max(w, g.measureText(l.text).width);
+    h += l.size * PXL * 1.35;
+  });
+  c.width = Math.ceil(w + pad * 2); c.height = Math.ceil(h);
+  roundRect(g, 2, 2, c.width - 4, c.height - 4, 0.02 * PXL);
+  g.fillStyle = 'rgba(10, 22, 38, 0.9)'; g.fill();
+  g.lineWidth = 4; g.strokeStyle = border || C.blue; g.stroke();
+  let y = pad;
+  lines.forEach(l => {
+    text(g, l.text, c.width / 2, y, { size: l.size, bold: l.bold, color: l.color, align: 'center', px: PXL });
+    y += l.size * PXL * 1.35;
+  });
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(c.width / PXL, c.height / PXL),
+    new THREE.MeshBasicMaterial({ map: canvasTexture(c), transparent: true, depthWrite: false }));
+  mesh.userData.billboard = true;
+  mesh.renderOrder = 10;
+  return mesh;
+}
+const lambert = color => new THREE.MeshLambertMaterial({ color });
+const glow = (color, opacity = 1) => new THREE.MeshBasicMaterial({ color, transparent: opacity < 1, opacity, depthWrite: opacity >= 1 });
+function hitBox(w, h, d, y) {          // invisible, bigger target so things are easy to point at
+  const b = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), new THREE.MeshBasicMaterial({ visible: false }));
+  b.position.y = y;
+  return b;
+}
+let crossTex = null;
+function crossTexture() {
+  if (crossTex) return crossTex;
+  const c = document.createElement('canvas'); c.width = c.height = 128;
+  crossIcon(c.getContext('2d'), 4, 4, 120);
+  return (crossTex = canvasTexture(c));
+}
+let windowTex = null;
+function windowTexture() {
+  if (windowTex) return windowTex;
+  const c = document.createElement('canvas'); c.width = c.height = 128;
+  const g = c.getContext('2d');
+  g.fillStyle = '#e6eef7'; g.fillRect(0, 0, 128, 128);
+  g.fillStyle = '#7fb6e6';
+  for (let y = 14; y < 120; y += 26) for (let x = 12; x < 120; x += 28) g.fillRect(x, y, 16, 12);
+  return (windowTex = canvasTexture(c));
+}
+
+// Map positions: "You" in the centre, hospitals placed by distance
+const MAP_R = 0.8;
+const hospitalSpot = (i, km) => {
+  const a = (i * 2.1) + 0.6, r = 0.16 + km * 0.1;
+  return new THREE.Vector3(Math.cos(a) * r, 0, Math.sin(a) * r);
+};
+const areaSpot = i => {
+  const a = i / AREAS.length * Math.PI * 2 + 0.4;
+  return new THREE.Vector3(Math.cos(a) * 0.45, 0, Math.sin(a) * 0.45);
+};
+
+function buildMapBase() {
+  const base = document.getElementById('mapBase');
+  const g = new THREE.Group();
+  const disc = new THREE.Mesh(new THREE.CylinderGeometry(MAP_R, MAP_R + 0.03, 0.05, 72), lambert('#12263f'));
+  disc.position.y = -0.025; g.add(disc);
+  // top surface: grid, rings and roads
+  const c = document.createElement('canvas'); c.width = c.height = 1024;
+  const x = c.getContext('2d');
+  x.fillStyle = '#16304f'; x.beginPath(); x.arc(512, 512, 512, 0, Math.PI * 2); x.fill();
+  x.strokeStyle = 'rgba(127, 209, 255, 0.10)'; x.lineWidth = 2;
+  for (let i = 0; i <= 1024; i += 48) {
+    x.beginPath(); x.moveTo(i, 0); x.lineTo(i, 1024); x.stroke();
+    x.beginPath(); x.moveTo(0, i); x.lineTo(1024, i); x.stroke();
+  }
+  x.strokeStyle = 'rgba(127, 209, 255, 0.28)'; x.lineWidth = 3;
+  [130, 260, 390].forEach(r => { x.beginPath(); x.arc(512, 512, r, 0, Math.PI * 2); x.stroke(); });
+  x.strokeStyle = 'rgba(255, 255, 255, 0.16)'; x.lineWidth = 10;
+  for (let k = 0; k < 6; k++) {
+    const a = k * Math.PI / 3 + 0.2;
+    x.beginPath(); x.moveTo(512, 512); x.lineTo(512 + Math.cos(a) * 500, 512 + Math.sin(a) * 500); x.stroke();
+  }
+  const top = new THREE.Mesh(new THREE.CircleGeometry(MAP_R, 72),
+    new THREE.MeshBasicMaterial({ map: canvasTexture(c) }));
+  top.rotation.x = -Math.PI / 2; top.position.y = 0.001; g.add(top);
+  const rim = new THREE.Mesh(new THREE.TorusGeometry(MAP_R + 0.012, 0.01, 8, 96), glow(C.blue));
+  rim.rotation.x = Math.PI / 2; g.add(rim);
+  // city skyline around the edge
+  let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const cityMat = new THREE.MeshLambertMaterial({ color: '#3a5f8c' });
+  for (let i = 0; i < 34; i++) {
+    const a = i / 34 * Math.PI * 2 + rnd() * 0.08, r = 0.7 + rnd() * 0.06;
+    const hgt = 0.03 + rnd() * 0.11, w = 0.03 + rnd() * 0.03;
+    const b = new THREE.Mesh(new THREE.BoxGeometry(w, hgt, w), cityMat);
+    b.position.set(Math.cos(a) * r, hgt / 2, Math.sin(a) * r);
+    b.rotation.y = rnd() * Math.PI;
+    g.add(b);
+  }
+  base.setObject3D('mesh', g);
+}
+
+function addMapItem(opts) {
+  const el = document.createElement('a-entity');
+  el.itemOpts = opts;
+  if (opts.id) el.dataset.id = opts.id;
+  el.setAttribute('map-item', '');
+  document.getElementById('mapItems').appendChild(el);
+  return el;
+}
+
+function buildMapItems() {
+  const items = document.getElementById('mapItems');
+  while (items.firstChild) items.removeChild(items.firstChild);
+
+  // Floating map title
+  addMapItem({ build: () => {
+    const g = new THREE.Group();
+    const l = makeLabel([{ text: t().mapTitle, size: 0.06, bold: true, color: C.white }], C.red);
+    l.position.set(0, 0.62, -0.55); g.add(l);
+    return g;
+  } });
+
+  if (state.screen === 'home') {
+    addMapItem({ build: () => {
+      const g = new THREE.Group();
+      const l = makeLabel([{ text: t().delhi, size: 0.05, bold: true, color: C.blue }]);
+      l.position.y = 0.08; g.add(l);
+      return g;
+    } });
+    AREAS.forEach((area, i) => {
+      const free = area.hospitals.filter(h => h.beds > 0).length;
+      const p = areaSpot(i);
+      addMapItem({ id: 'pin-' + i,
+        onClick: () => go('hospitals', { area }),
+        build: () => {
+          const g = new THREE.Group(); g.position.copy(p);
+          const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.007, 0.007, 0.16, 8), lambert('#cfe3f7'));
+          pole.position.y = 0.08; g.add(pole);
+          const head = new THREE.Mesh(new THREE.SphereGeometry(0.032, 20, 14), glow(free ? C.green : C.red));
+          head.position.y = 0.17; g.add(head);
+          const ring = new THREE.Mesh(new THREE.RingGeometry(0.03, 0.045, 32), glow(free ? C.green : C.red, 0.6));
+          ring.rotation.x = -Math.PI / 2; ring.position.y = 0.004; g.add(ring);
+          const l = makeLabel([{ text: name(area), size: 0.05, bold: true, color: C.white },
+                               { text: t().pinFree(free, area.hospitals.length), size: 0.034, color: free ? '#86efac' : '#fca5a5' }],
+                              free ? C.green : C.red);
+          l.position.y = 0.3; g.add(l);
+          g.add(hitBox(0.14, 0.42, 0.14, 0.2));
+          return g;
+        },
+        tick: (root, time) => { root.children[1].position.y = 0.17 + Math.sin(time / 400 + i) * 0.01; }
+      });
+    });
+    return;
+  }
+
+  // "You are here" marker
+  addMapItem({ build: () => {
+    const g = new THREE.Group();
+    const pin = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.006, 0.07, 16), glow('#3b82f6'));
+    pin.position.y = 0.05; g.add(pin);
+    const ring = new THREE.Mesh(new THREE.RingGeometry(0.03, 0.04, 40), glow(C.blue, 0.8));
+    ring.rotation.x = -Math.PI / 2; ring.position.y = 0.003; ring.name = 'pulse'; g.add(ring);
+    const l = makeLabel([{ text: t().you, size: 0.038, bold: true, color: C.blue }]);
+    l.position.y = 0.14; g.add(l);
+    return g;
+  }, tick: (root, time) => {
+    const ring = root.getObjectByName('pulse');
+    const k = (time % 1600) / 1600;
+    ring.scale.setScalar(1 + k * 2.2); ring.material.opacity = 0.8 * (1 - k);
+  } });
+
+  // Hospitals as 3D buildings with a light beam (green = free beds, red = full)
+  sortedHospitals(state.area).forEach((h, i) => {
+    const ok = h.beds > 0;
+    const p = hospitalSpot(i, h.km);
+    const selected = state.hospital === h;
+    const beamH = ok ? 0.16 + h.beds * 0.04 : 0.12;
+    addMapItem({ id: 'building-' + i,
+      onClick: ok && state.screen === 'hospitals' ? () => go('confirm', { hospital: h }) : null,
+      build: () => {
+        const g = new THREE.Group(); g.position.copy(p);
+        const body = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.13, 0.1), [
+          new THREE.MeshLambertMaterial({ map: windowTexture() }), new THREE.MeshLambertMaterial({ map: windowTexture() }),
+          lambert('#f1f5f9'), lambert('#f1f5f9'),
+          new THREE.MeshLambertMaterial({ map: windowTexture() }), new THREE.MeshLambertMaterial({ map: windowTexture() })]);
+        body.position.y = 0.065; g.add(body);
+        const cross = new THREE.Mesh(new THREE.PlaneGeometry(0.07, 0.07), new THREE.MeshBasicMaterial({ map: crossTexture(), transparent: true }));
+        cross.rotation.x = -Math.PI / 2; cross.position.y = 0.1305; g.add(cross);
+        const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, beamH, 16, 1, true),
+          glow(ok ? C.green : C.red, selected ? 0.75 : 0.45));
+        beam.position.y = 0.13 + beamH / 2; beam.name = 'beam'; g.add(beam);
+        const orb = new THREE.Mesh(new THREE.SphereGeometry(0.022, 16, 12), glow(ok ? C.green : C.red));
+        orb.position.y = 0.13 + beamH; g.add(orb);
+        const l = makeLabel([{ text: name(h), size: 0.044, bold: true, color: C.white },
+                             { text: ok ? t().free(h.beds) : t().full, size: 0.034, bold: true, color: ok ? '#86efac' : '#fca5a5' }],
+                            selected ? C.blue : (ok ? C.green : C.red));
+        l.position.y = 0.13 + beamH + 0.09; g.add(l);
+        g.add(hitBox(0.16, 0.3 + beamH, 0.16, (0.3 + beamH) / 2));
+        return g;
+      },
+      tick: (root, time) => {
+        if (!(selected && state.screen === 'done')) return;
+        const arrived = performance.now() - state.alertedAt > 2600;
+        root.getObjectByName('beam').material.opacity = arrived ? 0.5 + 0.4 * Math.sin(time / 150) : 0.75;
+      }
+    });
+  });
+
+  // Route and ambulance once a hospital is chosen
+  if ((state.screen === 'confirm' || state.screen === 'done') && state.hospital) {
+    const idx = sortedHospitals(state.area).indexOf(state.hospital);
+    const end = hospitalSpot(idx, state.hospital.km);
+    const len = end.length(), ang = Math.atan2(end.x, end.z);
+    addMapItem({ build: () => {
+      const g = new THREE.Group();
+      const route = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.006, Math.max(0.01, len - 0.08)), glow(C.blue, 0.85));
+      route.position.copy(end).multiplyScalar(0.5); route.position.y = 0.006; route.rotation.y = ang; route.name = 'route';
+      g.add(route);
+      const amb = new THREE.Group(); amb.name = 'amb'; amb.rotation.y = ang;
+      const bodyA = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.03, 0.06), lambert('#ffffff')); bodyA.position.y = 0.022; amb.add(bodyA);
+      const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.037, 0.008, 0.062), glow(C.red)); stripe.position.y = 0.02; amb.add(stripe);
+      const lightA = new THREE.Mesh(new THREE.SphereGeometry(0.009, 10, 8), glow('#ff3344')); lightA.position.set(-0.008, 0.041, 0); lightA.name = 'l1'; amb.add(lightA);
+      const lightB = new THREE.Mesh(new THREE.SphereGeometry(0.009, 10, 8), glow('#3b82f6')); lightB.position.set(0.008, 0.041, 0); lightB.name = 'l2'; amb.add(lightB);
+      g.add(amb);
+      return g;
+    }, tick: (root, time) => {
+      const amb = root.getObjectByName('amb');
+      const on = Math.floor(time / 180) % 2 === 0;
+      amb.getObjectByName('l1').visible = on; amb.getObjectByName('l2').visible = !on;
+      let k = 0.08;
+      if (state.screen === 'done') k = Math.min(1, (performance.now() - state.alertedAt) / 2600);
+      const eased = k < 1 ? k * k * (3 - 2 * k) : 1;
+      amb.position.copy(end).multiplyScalar(Math.min(eased, (len - 0.07) / len));
+      root.getObjectByName('route').material.opacity = 0.55 + 0.3 * Math.sin(time / 250);
+    } });
+  }
+}
+
+/* ---------- 9. The panel screens ---------- */
+const PANEL_W = 2.1, PANEL_H = 1.9;
+const menu = document.getElementById('menu');
+
+function addBox(o) {
+  const el = document.createElement('a-entity');
+  el.uiOpts = o;
+  el.setAttribute('position', `${o.x || 0} ${o.y || 0} ${o.z ?? 0.03}`);
+  if (o.id) el.dataset.id = o.id;
+  el.setAttribute('ui-box', '');
+  menu.appendChild(el);
+  return el;
+}
+const button = (o) => addBox(Object.assign({ bg: C.card, hoverBg: C.cardHover, side: C.cardSide, depth: 0.05 }, o));
+
+function render() {
+  while (menu.firstChild) menu.removeChild(menu.firstChild);
+  const s = state.screen;
+  const steps = { home: t().step1, hospitals: t().step2(state.area && name(state.area)), confirm: t().step3, done: t().step4 };
+  const hints = { home: t().hint1[state.input], hospitals: t().hint2, confirm: t().hint3, done: t().hint4 };
+
+  // Background panel (thick slab) with title, step, hint and footer
+  addBox({ id: 'panel', w: PANEL_W, h: PANEL_H, z: 0, depth: 0.06, bg: C.panel, side: C.panelSide, radius: 0.07,
+    draw(ctx, W) {
+      crossIcon(ctx, m(0.09), m(0.07), m(0.12));
+      text(ctx, t().title, m(0.26), m(0.065), { size: 0.088, bold: true });
+      text(ctx, t().tagline, m(0.09), m(0.215), { size: 0.04, color: C.muted, maxW: 1.92, lh: 1.3 });
+      ctx.fillStyle = C.line; ctx.fillRect(m(0.09), m(0.365), W - m(0.18), m(0.004));
+      text(ctx, steps[s], m(0.09), m(0.395), { size: 0.047, bold: true, color: C.blue });
+      text(ctx, hints[s], W / 2 + m(0.15), m(1.57), { size: 0.04, color: C.muted, align: 'center', baseline: 'middle', maxW: 1.5 });
+      ctx.fillStyle = C.line; ctx.fillRect(m(0.09), m(1.72), W - m(0.18), m(0.004));
+      text(ctx, t().helpline, m(0.09), m(1.81), { size: 0.04, bold: true, color: '#ff8a93', baseline: 'middle' });
+      text(ctx, t().footer, W - m(0.09), m(1.81), { size: 0.033, color: C.muted, align: 'right', baseline: 'middle' });
+    } });
+
+  // Language buttons (top right, on every screen)
+  [['hi', 'हिन्दी'], ['en', 'English']].forEach(([code, label], i) => {
+    const active = state.lang === code;
+    button({ id: 'lang-' + code, x: 0.855 - i * 0.27, y: 0.84, w: 0.25, h: 0.11, radius: 0.055, depth: 0.04,
+      bg: active ? C.red : C.card, hoverBg: active ? C.redHover : C.cardHover, side: active ? C.redSide : C.cardSide,
+      onClick: () => setLang(code),
+      draw: (ctx, W, H) => text(ctx, label, W / 2, H / 2, { size: 0.045, bold: true, align: 'center', baseline: 'middle' }) });
+  });
+
+  if (s === 'home') renderHome();
+  if (s === 'hospitals') renderHospitals();
+  if (s === 'confirm') renderConfirm();
+  if (s === 'done') renderDone();
+
+  if (s === 'hospitals' || s === 'confirm') {
+    button({ id: 'back', x: -0.82, y: -0.62, w: 0.3, h: 0.12, radius: 0.06, depth: 0.04,
+      onClick: () => go(s === 'confirm' ? 'hospitals' : 'home', s === 'confirm' ? { hospital: null } : { area: null }),
+      draw: (ctx, W, H) => {
+        chevron(ctx, m(0.065), H / 2, m(0.04), -1, C.white);
+        text(ctx, t().back, W / 2 + m(0.03), H / 2, { size: 0.045, bold: true, align: 'center', baseline: 'middle' });
+      } });
+  }
+  buildMapItems();
+}
+
+function renderHome() {
+  AREAS.forEach((area, i) => {
+    const col = i % 3, row = Math.floor(i / 3);
+    const free = area.hospitals.filter(h => h.beds > 0).length;
+    button({ id: 'area-' + i, x: -0.67 + col * 0.67, y: 0.25 - row * 0.42, w: 0.62, h: 0.36,
+      onClick: () => go('hospitals', { area }),
+      draw: (ctx, W, H) => {
+        text(ctx, name(area), W / 2, H * 0.34, { size: 0.072, bold: true, align: 'center', baseline: 'middle' });
+        text(ctx, t().areaSummary(free, area.hospitals.length), W / 2, H * 0.71,
+          { size: 0.036, color: free ? '#86efac' : '#fca5a5', align: 'center', baseline: 'middle', maxW: 0.56, lh: 1.25 });
+      } });
+  });
+}
+
+function renderHospitals() {
+  sortedHospitals(state.area).forEach((h, i) => {
+    const ok = h.beds > 0;
+    addBox({ id: 'hospital-' + i, y: 0.3 - i * 0.31, w: 1.94, h: 0.26, depth: ok ? 0.05 : 0.02,
+      bg: ok ? C.card : '#152338', hoverBg: C.cardHover, side: ok ? C.cardSide : '#1c2e46', opacity: ok ? 1 : 0.85,
+      onClick: ok ? () => go('confirm', { hospital: h }) : null,
+      draw: (ctx, W, H) => {
+        text(ctx, name(h), m(0.07), H * 0.33, { size: 0.058, bold: true, color: ok ? C.white : C.muted, baseline: 'middle' });
+        text(ctx, t().dist(h.km.toFixed(1), etaMinutes(h.km)), m(0.07), H * 0.7, { size: 0.04, color: C.muted, baseline: 'middle' });
+        if (ok) {
+          pill(ctx, t().free(h.beds), W - m(0.15), H / 2, '#166534', '#bbf7d0');
+          chevron(ctx, W - m(0.065), H / 2, m(0.05), 1, C.blue);
+        } else {
+          pill(ctx, t().full, W - m(0.07), H / 2, '#7f1d1d', '#fecaca');
+        }
+      } });
+  });
+}
+
+function renderConfirm() {
+  const h = state.hospital;
+  addBox({ id: 'confirm-card', y: 0.17, w: 1.94, h: 0.54, depth: 0.03, bg: C.card, side: C.cardSide,
+    draw: (ctx) => {
+      text(ctx, t().sendTo, m(0.08), m(0.06), { size: 0.044, color: C.muted });
+      text(ctx, name(h), m(0.08), m(0.135), { size: 0.088, bold: true });
+      text(ctx, `${name(state.area)} · ${t().dist(h.km.toFixed(1), etaMinutes(h.km))}`, m(0.08), m(0.29), { size: 0.044, color: C.muted });
+      ctx.font = `700 ${Math.round(m(0.04))}px ${FONT}`;
+      const w = ctx.measureText(t().free(h.beds)).width + m(0.08);
+      pill(ctx, t().free(h.beds), m(0.08) + w, m(0.44), '#166534', '#bbf7d0');
+    } });
+  button({ id: 'confirm', y: -0.3, w: 1.36, h: 0.21, radius: 0.105, depth: 0.06,
+    bg: C.red, hoverBg: C.redHover, side: C.redSide,
+    onClick: () => { h.beds -= 1; go('done', { alertedAt: performance.now() }); },
+    draw: (ctx, W, H) => text(ctx, t().confirm, W / 2, H / 2, { size: 0.06, bold: true, align: 'center', baseline: 'middle' }) });
+}
+
+function renderDone() {
+  const h = state.hospital;
+  addBox({ id: 'done-card', y: 0.15, w: 1.94, h: 0.56, depth: 0.03, bg: C.card, side: C.cardSide,
+    draw: (ctx, W, H) => {
+      checkIcon(ctx, m(0.2), H / 2, m(0.12));
+      text(ctx, t().done, m(0.4), m(0.06), { size: 0.08, bold: true, color: '#4ade80' });
+      const used = text(ctx, t().ready(name(h)), m(0.4), m(0.2), { size: 0.045, maxW: 1.45, lh: 1.3 });
+      text(ctx, t().eta(etaMinutes(h.km)), m(0.4), m(0.23) + used, { size: 0.048, bold: true, color: C.blue });
+    } });
+  button({ id: 'restart', y: -0.3, w: 0.95, h: 0.18, radius: 0.09,
+    onClick: () => go('home', { area: null, hospital: null }),
+    draw: (ctx, W, H) => text(ctx, t().again, W / 2, H / 2, { size: 0.054, bold: true, align: 'center', baseline: 'middle' }) });
+}
+
+/* ---------- 10. VR input: hands (pinch), controllers (trigger) and gaze ----------
+   Draws a pointer ray from every hand or controller, highlights what it points at,
+   and selects on pinch / trigger. With no hands or controllers, looking at a
+   button for 2 seconds selects it. */
+AFRAME.registerComponent('xr-pointer', {
+  init() {
+    this.rc = new THREE.Raycaster(); this.rc.far = 15;
+    this.ptrs = new Map();
+    this.o = new THREE.Vector3(); this.d = new THREE.Vector3(); this.q = new THREE.Quaternion();
+    this.m4 = new THREE.Matrix4();
+    this.gazeEl = null; this.gazeTime = 0;
+    this.onSelect = e => this.select(e);
+    this.el.addEventListener('enter-vr', () => this.begin());
+    this.el.addEventListener('exit-vr', () => this.end());
+  },
+  begin() {
+    const s = this.el.renderer.xr.getSession();
+    if (!s) return;                                    // "fake" fullscreen mode, not real VR
+    this.session = s;
+    this.hadPointer = false;
+    s.addEventListener('select', this.onSelect);
+    this.recenterFrames = 0;
+    this.buildReticle();
+  },
+  end() {
+    if (this.session) this.session.removeEventListener('select', this.onSelect);
+    this.session = null;
+    this.ptrs.forEach(p => { this.setHover(p, null); this.el.object3D.remove(p.group, p.hands); disposeTree(p.group); disposeTree(p.hands); });
+    this.ptrs.clear();
+    this.setGaze(null);
+    if (this.reticle) this.reticle.visible = false;
+    setInputMode('desktop');
+    fit();
+  },
+  buildReticle() {
+    if (this.reticle) return;
+    const r = new THREE.Group();
+    r.add(new THREE.Mesh(new THREE.RingGeometry(0.012, 0.018, 32), glow(C.white, 0.9)));
+    const fill = new THREE.Mesh(new THREE.CircleGeometry(0.011, 32), glow(C.blue, 0.9));
+    fill.name = 'fill'; fill.scale.setScalar(0.001); r.add(fill);
+    r.position.z = -1; r.renderOrder = 20;
+    r.traverse(o => { if (o.material) { o.material.depthTest = false; } o.renderOrder = 20; });
+    this.el.camera.add(r);
+    this.reticle = r; r.visible = false;
+  },
+  pointer(src) {
+    let p = this.ptrs.get(src);
+    if (p) return p;
+    const group = new THREE.Group();
+    const ray = new THREE.Mesh(new THREE.BoxGeometry(0.004, 0.004, 1).translate(0, 0, -0.5), glow(C.blue, 0.7));
+    ray.name = 'ray'; group.add(ray);
+    const dot = new THREE.Mesh(new THREE.SphereGeometry(0.012, 12, 8), glow(C.white)); dot.name = 'dot'; group.add(dot);
+    const origin = new THREE.Mesh(new THREE.SphereGeometry(0.012, 12, 8), glow(C.blue)); group.add(origin);
+    const hands = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 10, 8), lambert('#cfe3f7'), 25);
+    hands.visible = false; hands.frustumCulled = false;
+    this.el.object3D.add(group, hands);
+    p = { src, group, hands, hovered: null };
+    this.ptrs.set(src, p);
+    return p;
+  },
+  targets() { return Array.from(document.querySelectorAll('.clickable'), e => e.object3D); },
+  entityOf(obj) {
+    while (obj && !(obj.el && obj.el.classList && obj.el.classList.contains('clickable'))) obj = obj.parent;
+    return obj ? obj.el : null;
+  },
+  setHover(p, el) {
+    if (p.hovered === el) return;
+    if (p.hovered) p.hovered.emit('mouseleave');
+    p.hovered = el;
+    if (el) { el.emit('mouseenter'); this.buzz(p.src, 0.2, 20); }
+  },
+  setGaze(el) {
+    if (this.gazeEl === el) return;
+    if (this.gazeEl) this.gazeEl.emit('mouseleave');
+    this.gazeEl = el; this.gazeTime = 0;
+    if (el) el.emit('mouseenter');
+  },
+  buzz(src, strength, ms) {
+    const h = src && src.gamepad && src.gamepad.hapticActuators && src.gamepad.hapticActuators[0];
+    if (h && h.pulse) { try { h.pulse(strength, ms); } catch (e) {} }
+  },
+  tick(time, dt) {
+    const s = this.session, frame = this.el.frame;
+    if (!s || !frame) return;
+    const ref = this.el.renderer.xr.getReferenceSpace();
+    if (!ref) return;
+    if (this.recenterFrames !== null && ++this.recenterFrames > 5) { recenter(); this.recenterFrames = null; }
+
+    const objs = this.targets();
+    const seen = new Set();
+    let pointing = 0;
+    for (const src of s.inputSources) {
+      if (src.targetRayMode !== 'tracked-pointer') continue;
+      const p = this.pointer(src); seen.add(src);
+      const pose = frame.getPose(src.targetRaySpace, ref);
+      // hand joints (so you can see your hands)
+      if (src.hand && frame.getJointPose) {
+        let i = 0;
+        for (const joint of src.hand.values()) {
+          const jp = frame.getJointPose(joint, ref);
+          if (!jp) continue;
+          const r = (jp.radius || 0.008) * 0.9;
+          this.m4.fromArray(jp.transform.matrix);
+          this.m4.scale(this.d.set(r, r, r));
+          p.hands.setMatrixAt(i++, this.m4);
+        }
+        p.hands.count = i; p.hands.instanceMatrix.needsUpdate = true; p.hands.visible = i > 0;
+      } else p.hands.visible = false;
+      if (!pose) { p.group.visible = false; this.setHover(p, null); continue; }
+      pointing++;
+      p.group.visible = true;
+      p.group.position.copy(pose.transform.position);
+      p.group.quaternion.copy(pose.transform.orientation);
+      this.d.set(0, 0, -1).applyQuaternion(p.group.quaternion);
+      this.rc.set(p.group.position, this.d);
+      const hit = this.rc.intersectObjects(objs, true)[0];
+      this.setHover(p, hit ? this.entityOf(hit.object) : null);
+      const len = hit ? hit.distance : 2.5;
+      p.group.getObjectByName('ray').scale.z = len;
+      p.group.getObjectByName('ray').material.opacity = hit ? 0.95 : 0.45;
+      const dot = p.group.getObjectByName('dot'); dot.visible = !!hit; dot.position.set(0, 0, -len);
+    }
+    this.ptrs.forEach((p, src) => {
+      if (seen.has(src)) return;
+      this.setHover(p, null); p.group.visible = false; p.hands.visible = false;
+    });
+
+    // Gaze mode only when no hand or controller has been seen in this session
+    if (seen.size) this.hadPointer = true;
+    setInputMode(this.hadPointer ? 'point' : 'gaze');
+    if (!this.reticle) return;
+    if (this.hadPointer) { this.reticle.visible = false; this.setGaze(null); return; }
+    this.reticle.visible = true;
+    const cam = this.el.camera;
+    cam.getWorldPosition(this.o); cam.getWorldQuaternion(this.q);
+    this.d.set(0, 0, -1).applyQuaternion(this.q);
+    this.rc.set(this.o, this.d);
+    const hit = this.rc.intersectObjects(objs, true)[0];
+    this.setGaze(hit ? this.entityOf(hit.object) : null);
+    const fill = this.reticle.getObjectByName('fill');
+    if (this.gazeEl) {
+      this.gazeTime += dt;
+      fill.scale.setScalar(Math.max(0.001, Math.min(1, this.gazeTime / 2000)));
+      if (this.gazeTime >= 2000) { const el = this.gazeEl; this.setGaze(null); el.emit('click'); }
+    } else fill.scale.setScalar(0.001);
+  },
+  select(e) {
+    const p = this.ptrs.get(e.inputSource);
+    if (p && p.hovered) { this.buzz(e.inputSource, 0.6, 40); p.hovered.emit('click'); return; }
+    if (e.inputSource.targetRayMode === 'tracked-pointer') return;
+    // Screen taps, gaze-and-pinch and other inputs: cast a ray at the moment of selecting
+    const ref = this.el.renderer.xr.getReferenceSpace();
+    const pose = e.frame && ref && e.frame.getPose(e.inputSource.targetRaySpace, ref);
+    if (!pose) return;
+    this.o.copy(pose.transform.position);
+    this.d.set(0, 0, -1).applyQuaternion(this.q.copy(pose.transform.orientation));
+    this.rc.set(this.o, this.d);
+    const hit = this.rc.intersectObjects(this.targets(), true)[0];
+    const el = hit && this.entityOf(hit.object);
+    if (el) el.emit('click');
+  }
+});
+
+function setInputMode(mode) {
+  if (state.input === mode) return;
+  state.input = mode;
+  if (state.screen === 'home') render();     // only the first screen's hint depends on it
+}
+
+/* ---------- 11. Placement, surroundings and start-up ---------- */
+const ui = document.getElementById('ui');
+const VR_DISTANCE = 1.9;
+
+// Put the menu straight in front of the person when VR starts
+function recenter() {
+  const cam = document.querySelector('a-scene').camera;
+  const head = new THREE.Vector3(), q = new THREE.Quaternion();
+  cam.getWorldPosition(head); cam.getWorldQuaternion(q);
+  const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(q); fwd.y = 0;
+  if (fwd.lengthSq() < 1e-4) fwd.set(0, 0, -1);
+  fwd.normalize();
+  const y = head.y > 0.5 ? head.y - 0.1 : 1.5;
+  ui.object3D.position.set(head.x + fwd.x * VR_DISTANCE, y, head.z + fwd.z * VR_DISTANCE);
+  ui.object3D.rotation.set(0, Math.atan2(-fwd.x, -fwd.z), 0);
+}
+
+// Desktop and phone: move back far enough to see the menu and the map
+function fit() {
+  const scene = document.querySelector('a-scene');
+  if (scene.is('vr-mode') && scene.renderer.xr.isPresenting) return;
+  const aspect = window.innerWidth / window.innerHeight;
+  const tanHalf = Math.tan(THREE.MathUtils.degToRad(40));          // camera fov is 80°
+  const dist = Math.max(2.45 / (aspect * tanHalf), 1.1 / tanHalf);
+  ui.object3D.rotation.set(0, 0, 0);
+  ui.object3D.position.set(0, 1.6, -dist);
+}
+
+function makeFloor() {
+  const c = document.createElement('canvas'); c.width = c.height = 1024;
+  const g = c.getContext('2d');
+  const grad = g.createRadialGradient(512, 512, 40, 512, 512, 512);
+  grad.addColorStop(0, '#1b3352'); grad.addColorStop(1, 'rgba(11, 22, 38, 0)');
+  g.fillStyle = grad; g.fillRect(0, 0, 1024, 1024);
+  g.strokeStyle = 'rgba(127, 209, 255, 0.12)'; g.lineWidth = 2;
+  for (let i = 0; i <= 1024; i += 64) {
+    g.beginPath(); g.moveTo(i, 0); g.lineTo(i, 1024); g.stroke();
+    g.beginPath(); g.moveTo(0, i); g.lineTo(1024, i); g.stroke();
+  }
+  const mesh = new THREE.Mesh(new THREE.CircleGeometry(12, 64),
+    new THREE.MeshBasicMaterial({ map: canvasTexture(c), transparent: true }));
+  document.getElementById('floor').setObject3D('mesh', mesh);
+}
+
+// Soft glowing "+" signs drifting upwards around you
+AFRAME.registerComponent('drift', {
+  init() {
+    const n = 90, pos = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * Math.PI * 2, r = 3 + Math.random() * 5;
+      pos.set([Math.cos(a) * r, Math.random() * 5, Math.sin(a) * r], i * 3);
+    }
+    const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    const c = document.createElement('canvas'); c.width = c.height = 64;
+    const g = c.getContext('2d'); g.fillStyle = 'rgba(255, 120, 130, 0.9)';
+    g.fillRect(26, 8, 12, 48); g.fillRect(8, 26, 48, 12);
+    this.points = new THREE.Points(geo, new THREE.PointsMaterial({ size: 0.12, map: canvasTexture(c),
+      transparent: true, opacity: 0.55, depthWrite: false }));
+    this.el.setObject3D('mesh', this.points);
+  },
+  tick(time, dt) {
+    const p = this.points.geometry.attributes.position;
+    for (let i = 0; i < p.count; i++) { let y = p.getY(i) + dt * 0.00012; if (y > 5) y = 0; p.setY(i, y); }
+    p.needsUpdate = true;
+  }
+});
+
+function start() {
+  document.documentElement.lang = state.lang;
+  makeFloor();
+  buildMapBase();
+  document.getElementById('particles').setAttribute('drift', '');
+  fit();
+  render();
+  // Redraw once the web fonts arrive so Hindi and English use the right font
+  if (document.fonts) {
+    Promise.all(['400', '700'].flatMap(wt => [
+      document.fonts.load(`${wt} 40px "Noto Sans"`, 'Aa'),
+      document.fonts.load(`${wt} 40px "Noto Sans Devanagari"`, 'अआ')
+    ])).then(render, render);
+  }
+}
+
+const sceneEl = document.querySelector('a-scene');
+if (sceneEl.hasLoaded) start(); else sceneEl.addEventListener('loaded', start);
+window.addEventListener('resize', fit);
+</script>
+</body>
+</html>
